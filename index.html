@@ -1,0 +1,759 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <title>SAMURAI ZENITH: SEKIRO EDITION</title>
+    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;700&display=swap" rel="stylesheet">
+    <style>
+        body { margin: 0; background: #000; overflow: hidden; font-family: 'Cinzel', serif; color: white; }
+        #ui { position: absolute; top: 20px; left: 20px; z-index: 10; pointer-events: none; text-shadow: 1px 1px 2px black; }
+        .bar-container { width: 350px; height: 18px; background: #111; border: 1px solid #444; border-radius: 4px; overflow: hidden; margin: 5px 0; }
+        .fill { height: 100%; transition: width 0.3s; }
+        #hp { background: linear-gradient(90deg, #ff1e1e, #800); }
+        #mp { background: linear-gradient(90deg, #1e90ff, #004); }
+        #sp { background: linear-gradient(90deg, #ffaa00, #aa5500); } 
+        #skill-menu { 
+            position: absolute; right: -400px; top: 0; width: 350px; height: 100%; 
+            background: rgba(10, 0, 0, 0.95); border-left: 3px solid gold; padding: 25px;
+            transition: 0.5s; z-index: 1000; box-sizing: border-box;
+        }
+        #skill-menu.active { right: 0; pointer-events: auto; }
+        .skill-card { background: #1a1a1a; border: 1px solid gold; padding: 15px; margin: 15px 0; cursor: pointer; text-align: center; color: gold; font-weight: bold;}
+        .skill-card:hover { background: gold; color: black; }
+        #game-over { position: absolute; inset: 0; background: rgba(0,0,0,0.95); display: none; flex-direction: column; align-items: center; justify-content: center; z-index: 2000; }
+        .btn { padding: 15px 40px; background: none; color: gold; border: 2px solid gold; cursor: pointer; font-family: 'Cinzel'; font-size: 16px; }
+        .btn:hover { background: gold; color: black; }
+        #mode-indicator { font-weight: bold; font-size: 20px; letter-spacing: 2px; text-transform: uppercase; }
+        #controls { color: gold; font-size: 11px; max-width: 500px; line-height: 1.5; margin-top: 10px; }
+        #arena-warning { position: absolute; top: 30%; width: 100%; text-align: center; font-size: 40px; color: red; font-weight: bold; text-shadow: 0 0 20px red; opacity: 0; transition: opacity 0.5s; pointer-events: none;}
+        #speed-lines { position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity 0.1s; background: radial-gradient(circle, transparent 50%, rgba(255,255,255,0.1) 100%); z-index: 5; }
+    </style>
+</head>
+<body>
+
+<div id="ui">
+    <div style="font-size: 24px; color: gold;">NIVEAU <span id="lvl-num">1</span> : <span id="lvl-name">...</span></div>
+    <div id="mode-indicator" style="color: #ff1e1e; text-shadow: 0 0 10px #ff1e1e;">SHOGUN POURPRE</div>
+    <div style="font-size: 14px;">SCORE: <span id="scr">0</span> | RECORD: <span id="high">0</span> | ÂMES: <span id="souls">0</span></div>
+    <div class="bar-container"><div id="hp" class="fill"></div></div>
+    <div class="bar-container"><div id="mp" class="fill"></div></div>
+    <div class="bar-container"><div id="sp" class="fill"></div></div> 
+    <div id="controls">
+        [CTRL] CHANGER MODE | [E] SOIN (MAX ZEN) | [R] ULTIME (MAX ZEN) <br/>
+        MODE 1: [SHIFT] DASH | [CLIC G] ATTAQUE | [CLIC D] PARADE | [F] EXÉCUTION (HP < 30%)<br/>
+        MODE 2: [CLIC D] GRAPPIN | DOUBLE SAUT & WALL JUMP ACTIFS
+    </div>
+</div>
+
+<div id="arena-warning">EMBUSCADE ! SURVIVEZ !</div>
+<div id="speed-lines"></div>
+
+<div id="skill-menu">
+    <h1 style="color: gold; text-align: center;">FORGE DES ÂMES</h1>
+    <div class="skill-card" onclick="buySkill('dmg')">FORCE (10 ÂMES)</div>
+    <div class="skill-card" onclick="buySkill('life')">VITALITÉ (15 ÂMES)</div>
+    <div class="skill-card" onclick="buySkill('mana')">ZEN (20 ÂMES)</div>
+    <button class="btn" onclick="toggleMenu()" style="width:100%">RETOUR</button>
+</div>
+
+<div id="game-over">
+    <h1 style="color:#ff1e1e; font-size:60px;">MORT HONORABLE</h1>
+    <button class="btn" onclick="location.reload()">RECOMMENCER</button>
+</div>
+
+<canvas id="canvas"></canvas>
+
+<script>
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+function res() { canvas.width = window.innerWidth; canvas.height = window.innerHeight; }
+window.onresize = res; res();
+
+let bestScore = localStorage.getItem("zenith_high") || 0;
+document.getElementById("high").innerText = bestScore;
+
+let player = { 
+    x: 100, y: 0, w: 40, h: 80, hp: 100, maxHp: 100, mp: 100, 
+    sp: 100, maxSp: 100, spRegen: 0.8, 
+    score: 0, souls: 0, kills: 0, vx: 0, vy: 0, dir: 1, 
+    state: 'idle', dash: 0, parry: 0, level: 0, diff: 1, 
+    dmgMult: 1, manaRegen: 0.3, dead: false,
+    mode: 1, jumps: 0, onGround: false, onWall: false, wallDir: 0,
+    isGrappling: false, gTarget: null, lastAttackTime: 0
+};
+
+let camera = { x: 0, y: 0 };
+let platforms = [];
+let traps = [];
+let grapplePoints = [];
+let enemies = [];
+let projectiles = []; 
+let enemyProjectiles = []; 
+let particles = []; 
+let keys = {};
+let screenShake = 0;
+let timeScale = 1.0;
+let portal = { x: 0, y: 0, w: 60, h: 100, locked: false };
+let arena = { active: false, phase: 0, triggered: false, x: 0, y: 0 };
+
+const BIOMES = [
+    { name: "FORÊT DES CRÂNES", sky: "#0a1a0a", ground: "#051405", enemy: "#2ecc71" },
+    { name: "MONTAGNE DE GLACE", sky: "#0a1a2a", ground: "#1e293b", enemy: "#00d2ff" },
+    { name: "PALAIS DU SANG", sky: "#2d0000", ground: "#110000", enemy: "#ffcc00" }
+];
+
+function toggleMenu() { document.getElementById("skill-menu").classList.toggle("active"); }
+function buySkill(type) {
+    if (type === 'dmg' && player.souls >= 10) { player.dmgMult += 0.3; player.souls -= 10; }
+    if (type === 'life' && player.souls >= 15) { player.maxHp += 50; player.hp = player.maxHp; player.souls -= 15; }
+    if (type === 'mana' && player.souls >= 20) { player.manaRegen += 0.2; player.souls -= 20; }
+}
+
+function generateLevel() {
+    platforms = []; traps = []; grapplePoints = []; enemies = []; projectiles = []; enemyProjectiles = []; 
+    let levelLength = 5000 + (player.level * 1800);
+    let currentX = 0; let baseHeight = 500;
+    
+    platforms.push({ x: -100, y: baseHeight, w: 400, h: 500 });
+    player.x = 100; player.y = baseHeight - 10; player.vx = 0; player.vy = 0; player.isGrappling = false;
+    currentX = 400;
+    
+    while (currentX < levelLength) {
+        let gap = 150 + Math.random() * 300;
+        let w = 200 + Math.random() * 400;
+        let hChange = (Math.random() - 0.5) * 400;
+        baseHeight = Math.max(200, Math.min(900, baseHeight + hChange));
+        
+        let isMoving = Math.random() > 0.8;
+        platforms.push({ 
+            x: currentX + gap, y: baseHeight, w: w, h: 800, 
+            moving: isMoving, startY: baseHeight, speed: 1 + Math.random() 
+        });
+
+        if (!isMoving && w > 300 && Math.random() > 0.6) {
+            traps.push({ x: currentX + gap + w/2 - 50, y: baseHeight - 20, w: 100, h: 20 });
+        }
+        
+        if (Math.random() > 0.6 && currentX > 500) {
+            platforms.push({ x: currentX + gap + w/2, y: baseHeight - 350, w: 50, h: 350 });
+        }
+
+        if (gap > 250 || Math.random() > 0.5) {
+            let gX = currentX + gap/2;
+            let gY = baseHeight - 300 - Math.random() * 200;
+            grapplePoints.push({ x: gX, y: gY });
+        }
+        
+        if (Math.random() > 0.2) {
+            let type = "melee";
+            let rand = Math.random();
+            if (rand > 0.8) type = "heavy";
+            else if (rand > 0.5) type = "archer";
+            enemies.push(new Oni(currentX + gap + w/2, baseHeight, w, false, false, type));
+        }
+        
+        currentX += gap + w;
+    }
+    
+    platforms.push({ x: currentX, y: baseHeight, w: 1800, h: 800 });
+    portal.x = currentX + 1600; portal.y = baseHeight - portal.h; portal.locked = true; 
+    arena = { active: true, phase: 0, triggered: false, x: currentX + 800, y: baseHeight };
+}
+
+function getRect(obj, isPlat = false) {
+    if (isPlat) return { l: obj.x, r: obj.x + obj.w, t: obj.y, b: obj.y + obj.h };
+    return { l: obj.x - obj.w/2, r: obj.x + obj.w/2, t: obj.y - obj.h, b: obj.y };
+}
+function rectIntersect(r1, r2) { return !(r2.l >= r1.r || r2.r <= r1.l || r2.t >= r1.b || r2.b <= r1.t); }
+
+function drawPlayer() {
+    ctx.save();
+    ctx.translate(player.x, player.y + (player.isGrappling ? 0 : Math.sin(Date.now()/250)*3));
+    
+    if (player.isGrappling && player.gTarget) {
+        ctx.beginPath(); ctx.moveTo(0, -40);
+        let targetX = player.gTarget.isEnemy ? player.gTarget.enemyRef.x : player.gTarget.x;
+        let targetY = player.gTarget.isEnemy ? player.gTarget.enemyRef.y - 40 : player.gTarget.y;
+        ctx.lineTo(targetX - player.x, targetY - player.y);
+        ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.stroke();
+    }
+
+    ctx.fillStyle = "#111"; ctx.beginPath(); ctx.moveTo(-10, -65);
+    ctx.bezierCurveTo(-50*player.dir - player.vx*2, -50 + Math.sin(Date.now()/150)*10, -60*player.dir, -20, -15, -15); ctx.fill();
+
+    if (player.mode === 1) {
+        ctx.fillStyle = "#111"; ctx.fillRect(-20, -35, 40, 35); 
+        ctx.fillStyle = "#700000"; ctx.fillRect(-24, -75, 48, 40); 
+        ctx.fillStyle = "#2a2a2a"; ctx.fillRect(-20, -70, 40, 8); ctx.fillRect(-20, -58, 40, 8); ctx.fillRect(-20, -46, 40, 8); 
+        ctx.strokeStyle = "#000"; ctx.strokeRect(-24, -75, 48, 40);
+        ctx.fillStyle = "#700000"; ctx.fillRect(-32, -75, 12, 25); ctx.fillRect(20, -75, 12, 25);
+        ctx.fillStyle = "#1a1a1a"; ctx.fillRect(-16, -102, 32, 18); 
+        ctx.fillStyle = "#700000"; ctx.fillRect(-20, -90, 40, 6); 
+        ctx.fillStyle = "#d4af37"; 
+        ctx.beginPath(); ctx.moveTo(-6, -98); ctx.lineTo(-16, -115); ctx.lineTo(-2, -98); ctx.fill();
+        ctx.beginPath(); ctx.moveTo(6, -98); ctx.lineTo(16, -115); ctx.lineTo(2, -98); ctx.fill();
+        ctx.fillStyle = "#111"; ctx.fillRect(-12, -90, 24, 12); 
+        ctx.fillStyle = "#000"; ctx.fillRect(-10, -95, 20, 5); 
+        ctx.fillStyle = "#fff"; ctx.fillRect(-6, -94, 4, 2); ctx.fillRect(2, -94, 4, 2); 
+
+        let rot = (player.dir > 0 ? 0.5 : 2.6);
+        let attackProgress = 0;
+        if (player.state === 'slashing') {
+            attackProgress = (Date.now() - player.lastAttackTime) / 150;
+            if (attackProgress > 1) attackProgress = 1;
+            rot = player.dir > 0 ? -0.8 + (attackProgress * 3.2) : 3.9 - (attackProgress * 3.2); 
+        }
+        if (player.parry > 0) rot = (player.dir > 0 ? -1.2 : 4.2);
+        
+        if (player.state === 'slashing' && attackProgress < 0.9) {
+            ctx.save(); ctx.translate(20*player.dir, -40); ctx.beginPath();
+            ctx.arc(0, 0, 80, player.dir > 0 ? -0.8 : 3.9, rot, player.dir < 0);
+            ctx.lineTo(0, 0); ctx.fillStyle = `rgba(255, 255, 255, ${0.5 - attackProgress * 0.4})`; ctx.fill();
+            ctx.restore();
+        }
+
+        ctx.save(); ctx.translate(20*player.dir, -40); ctx.rotate(rot);
+        if (player.state === 'slashing') { ctx.shadowColor = "white"; ctx.shadowBlur = 10; }
+        ctx.strokeStyle = player.parry > 0 ? "#00f2ff" : "#fff"; ctx.lineWidth = 5; 
+        ctx.beginPath(); ctx.moveTo(0,0); ctx.lineTo(75, 0); ctx.stroke();
+        ctx.shadowBlur = 0; ctx.fillStyle = "#2a2a2a"; ctx.fillRect(-2, -8, 6, 16); ctx.restore();
+
+    } else {
+        ctx.fillStyle = "#1a1a1a"; ctx.fillRect(-22, -75, 44, 75);
+        ctx.fillStyle = "#444"; ctx.fillRect(-22, -65, 44, 5); ctx.fillRect(-22, -45, 44, 5);
+        ctx.fillStyle = "#f3dbc2"; ctx.fillRect(-12, -95, 24, 24);
+        ctx.fillStyle = "#111"; ctx.fillRect(-12, -85, 24, 10);
+        ctx.beginPath(); ctx.moveTo(-40, -90); ctx.lineTo(40, -90); ctx.lineTo(0, -120); ctx.fill();
+        ctx.fillStyle = "#0f0"; ctx.fillRect((player.dir > 0 ? 6 : -10), -90, 4, 4);
+
+        ctx.save(); ctx.translate(15*player.dir, -50); ctx.scale(player.dir, 1);
+        ctx.fillStyle = "#222"; ctx.fillRect(0,0,30,12); 
+        ctx.fillStyle = "#666"; ctx.fillRect(5, 2, 20, 4); ctx.restore();
+    }
+    ctx.restore();
+}
+
+class Oni {
+    constructor(x, y, rangeW, boss = false, isArena = false, type = "melee") {
+        this.boss = boss; this.isArena = isArena; this.type = boss ? "heavy" : type;
+        this.w = boss ? 80 : 40; this.h = boss ? 160 : 80;
+        this.x = x; this.y = y;
+        this.minX = x - rangeW/2 + this.w; this.maxX = x + rangeW/2 - this.w;
+        
+        let hpBase = boss ? 2000 : (this.type === "heavy" ? 250 : 120);
+        this.hp = hpBase * player.diff; this.maxHp = this.hp;
+        
+        let speed = this.type === "archer" ? 2.5 : (this.type === "heavy" ? 1 : 2);
+        this.vx = (Math.random() > 0.5 ? speed : -speed);
+        this.color = BIOMES[player.level % 3].enemy;
+        
+        this.state = 'patrol'; this.stateTimer = 0; this.attackCooldown = 0;
+        this.flashTimer = 0; this.dir = Math.sign(this.vx) || 1;
+        this.shieldTimer = 0; // Ajout du timer pour le bouclier
+    }
+    
+    takeDamage(amt, forceDir) {
+        // Le bouclier ne protège plus si le shieldTimer est actif
+        if (this.type === "heavy" && forceDir !== undefined && Math.sign(forceDir) !== this.dir && this.shieldTimer <= 0) {
+            part(this.x + this.dir*30, this.y - 40, "gray", 15);
+            screenShake = 2;
+            return;
+        }
+        this.hp -= amt * player.dmgMult;
+        this.flashTimer = 5;
+        if (forceDir) this.vx = forceDir * 15;
+    }
+
+    update() {
+        if (this.flashTimer > 0) this.flashTimer--;
+        if (this.shieldTimer > 0) this.shieldTimer -= timeScale; // Baisse du timer bouclier
+        this.y += 10 * timeScale; 
+        
+        let eRect = getRect(this);
+        for(let p of platforms) {
+            let pRect = getRect(p, true);
+            if(rectIntersect(eRect, pRect) && this.y >= p.y) { this.y = p.y; }
+        }
+
+        let dist = player.x - this.x; let absDist = Math.abs(dist); let distY = Math.abs(player.y - this.y);
+        if (this.attackCooldown > 0) this.attackCooldown -= timeScale;
+
+        if (this.state === 'telegraph') {
+            this.vx = 0; this.stateTimer -= timeScale;
+            if (this.stateTimer <= 0) {
+                this.state = 'attack'; this.stateTimer = 15;
+                
+                if (this.type === "archer") {
+                    part(this.x, this.y - 60, "red", 15);
+                    enemyProjectiles.push({x: this.x, y: this.y - 60, vx: this.dir * 18});
+                } else {
+                    part(this.x + this.dir * 30, this.y, this.color, 20); 
+                    if (absDist < (this.boss ? 150 : 90) && distY < 80 && Math.sign(dist) === this.dir) {
+                        if (player.parry > 0 && player.mode === 1) {
+                            this.takeDamage(200, -this.dir); screenShake = 20; part(this.x, this.y-40, "gold", 30);
+                        } else if (player.dash <= 0) {
+                            player.hp -= (this.boss ? 15 : 8) * player.diff; screenShake = 15; 
+                            player.vx = this.dir * 15; player.vy = -5;
+                            part(player.x, player.y - 40, "red", 15); player.isGrappling = false; 
+                        }
+                    }
+                }
+            }
+        } else if (this.state === 'attack') {
+            this.stateTimer -= timeScale;
+            if (this.stateTimer <= 0) { this.state = 'patrol'; this.attackCooldown = 50; }
+        } else {
+            if (absDist < 600 && distY < 200) {
+                this.state = 'chase';
+                this.dir = Math.sign(dist) || 1; // Correction du bug d'invisibilité
+                
+                if (this.type === "archer") {
+                    if (absDist < 300) { this.vx = -this.dir * 2.5; } 
+                    else { this.vx = 0; }
+                    if (this.attackCooldown <= 0 && absDist < 500) {
+                        this.state = 'telegraph'; this.stateTimer = 30;
+                    }
+                } else {
+                    this.vx = this.dir * (this.boss ? 3 : (this.type === "heavy" ? 1.5 : 3));
+                    if (absDist < (this.boss ? 120 : 70) && distY < 80 && this.attackCooldown <= 0) {
+                        this.state = 'telegraph'; this.stateTimer = 25; 
+                    }
+                }
+            } else {
+                this.state = 'patrol';
+                if (Math.abs(this.vx) > 2) this.vx = Math.sign(this.vx) * 1.5;
+            }
+
+            let nextX = this.x + (this.vx * timeScale);
+            let hasGroundAhead = false;
+            for (let p of platforms) {
+                if (nextX > p.x - this.w/2 && nextX < p.x + p.w + this.w/2 && Math.abs(this.y - p.y) < 5) {
+                    hasGroundAhead = true; break;
+                }
+            }
+
+            if (!hasGroundAhead && this.state !== 'telegraph') { this.vx *= -1; this.dir = Math.sign(this.vx) || 1; } 
+            else { this.x = nextX; }
+            
+            if (this.state !== 'chase') {
+                if(this.x < this.minX) { this.x = this.minX; this.vx *= -1; this.dir = Math.sign(this.vx) || 1; }
+                if(this.x > this.maxX) { this.x = this.maxX; this.vx *= -1; this.dir = Math.sign(this.vx) || 1; }
+            }
+        }
+    }
+    
+    draw() {
+        ctx.save(); ctx.translate(this.x, this.y);
+        
+        if (this.flashTimer > 0) {
+            ctx.filter = "brightness(200%) contrast(200%)";
+            ctx.shadowBlur = 20; ctx.shadowColor = "white";
+        }
+        
+        let s = this.boss ? 2 : 1;
+        ctx.fillStyle = "rgba(0,0,0,0.4)"; ctx.beginPath(); ctx.ellipse(0, 0, 30*s, 10*s, 0, 0, Math.PI*2); ctx.fill();
+        
+        let breath = (this.state === 'patrol') ? Math.sin(Date.now()/200)*3*s : 0;
+        ctx.translate(0, breath); ctx.scale(this.dir, 1);
+
+        ctx.fillStyle = this.state === 'telegraph' ? "#222" : "#111"; 
+        ctx.fillRect(-20*s, -80*s, 40*s, 80*s);
+        
+        ctx.fillStyle = this.color;
+        ctx.fillRect(-18*s, -40*s, 36*s, 5*s); ctx.fillRect(-18*s, -30*s, 36*s, 5*s); ctx.fillRect(-18*s, -20*s, 36*s, 5*s);
+        ctx.fillStyle = "#eee"; ctx.fillRect(-15*s, -75*s, 30*s, 25*s);
+        
+        ctx.fillStyle = this.color;
+        ctx.beginPath(); ctx.moveTo(-10*s, -75*s); ctx.lineTo(-25*s, -95*s); ctx.lineTo(-2*s, -75*s); ctx.fill();
+        ctx.beginPath(); ctx.moveTo(10*s, -75*s); ctx.lineTo(25*s, -95*s); ctx.lineTo(2*s, -75*s); ctx.fill();
+
+        let eyeColor = this.state === 'chase' ? "red" : (this.state === 'telegraph' ? "#fff" : this.color);
+        if (this.state === 'telegraph' && Math.floor(Date.now() / 50) % 2 === 0) eyeColor = "red"; 
+        
+        ctx.shadowColor = eyeColor; ctx.shadowBlur = 15; ctx.fillStyle = eyeColor;
+        ctx.fillRect(4*s, -65*s, 6*s, 4*s); ctx.fillRect(12*s, -65*s, 6*s, 4*s); 
+        ctx.shadowBlur = 0;
+
+        let armRot = 0;
+        if (this.state === 'patrol' || this.state === 'chase') armRot = Math.sin(Date.now()/150)*25 * (this.state === 'chase' ? 1.5 : 1);
+        else if (this.state === 'telegraph') armRot = -160; 
+        else if (this.state === 'attack') armRot = 80; 
+
+        if (this.type === "heavy") {
+            // Dessine le bouclier uniquement s'il n'est pas désactivé
+            if (this.shieldTimer <= 0) {
+                ctx.fillStyle = "#444";
+                ctx.fillRect(10*s, -85*s, 20*s, 90*s);
+                ctx.fillStyle = "#222"; ctx.fillRect(15*s, -80*s, 10*s, 80*s);
+                ctx.fillStyle = "gold"; ctx.fillRect(10*s, -40*s, 20*s, 5*s);
+            }
+        } else if (this.type === "archer") {
+            ctx.strokeStyle = "#8b4513"; ctx.lineWidth = 4;
+            ctx.beginPath(); ctx.arc(15*s, -45*s, 25*s, -Math.PI/2, Math.PI/2); ctx.stroke();
+            ctx.strokeStyle = "#fff"; ctx.lineWidth = 1;
+            ctx.beginPath(); ctx.moveTo(15*s, -70*s); ctx.lineTo(15*s, -20*s); ctx.stroke();
+            if(this.state === 'telegraph') { ctx.fillStyle="red"; ctx.fillRect(15*s, -47*s, 30*s, 4*s); }
+        } else {
+            ctx.save(); ctx.translate(20*s, -60*s); ctx.rotate(-armRot*Math.PI/180); 
+            ctx.fillStyle="#111"; ctx.fillRect(0, 0, 10*s, 40*s); 
+            ctx.restore();
+            
+            ctx.save(); ctx.translate(-20*s, -60*s); ctx.rotate(armRot*Math.PI/180); 
+            ctx.fillStyle="#111"; ctx.fillRect(-10*s, 0, 10*s, 40*s); 
+            ctx.fillStyle="#311"; ctx.fillRect(-12*s, 20*s, 14*s, 60*s); 
+            ctx.fillStyle="#1a1a1a"; ctx.fillRect(-16*s, 35*s, 22*s, 45*s); 
+            ctx.fillStyle="gold"; ctx.fillRect(-20*s, 40*s, 30*s, 4*s); ctx.fillRect(-20*s, 55*s, 30*s, 4*s); ctx.fillRect(-20*s, 70*s, 30*s, 4*s);
+            if (this.state === 'attack') { ctx.fillStyle = "rgba(255, 0, 0, 0.4)"; ctx.beginPath(); ctx.arc(-10*s, 80*s, 50*s, Math.PI, 0); ctx.fill(); }
+            ctx.restore();
+        }
+
+        ctx.scale(this.dir, 1); 
+        if (this.hp < this.maxHp * 0.3 && Math.floor(Date.now() / 100) % 2 === 0) {
+            ctx.fillStyle = "red"; ctx.font = "bold 20px Cinzel"; ctx.fillText("[F]", -10, -100*s);
+        }
+
+        if (this.boss) {
+            ctx.fillStyle = "black"; ctx.fillRect(-40, -180, 80, 8);
+            ctx.fillStyle = "red"; ctx.fillRect(-40, -180, 80 * (this.hp/this.maxHp), 8);
+            ctx.strokeStyle = "gold"; ctx.strokeRect(-40, -180, 80, 8);
+        }
+        ctx.filter = "none";
+        ctx.restore();
+    }
+}
+
+window.addEventListener('contextmenu', e => e.preventDefault());
+
+window.onkeydown = e => {
+    keys[e.code] = true;
+    if (e.code === 'KeyS') toggleMenu();
+    if (player.dead) return;
+    
+    if (e.code === 'ControlLeft' || e.code === 'ControlRight') {
+        player.mode = player.mode === 1 ? 2 : 1; player.isGrappling = false; 
+        let ind = document.getElementById("mode-indicator");
+        ind.innerText = player.mode === 1 ? "SHOGUN POURPRE" : "UNITÉ TACTIQUE";
+        ind.style.color = player.mode === 1 ? "#ff1e1e" : "#ffa500";
+        ind.style.textShadow = player.mode === 1 ? "0 0 10px red" : "0 0 10px orange";
+        part(player.x, player.y-40, "gold", 20);
+    }
+
+    if (e.code === 'KeyF') {
+        let target = enemies.find(en => Math.abs(en.x - player.x) < 100 && Math.abs(en.y - player.y) < 100 && en.hp > 0 && en.hp < en.maxHp * 0.3);
+        if (target) {
+            target.hp = 0; screenShake = 40; part(target.x, target.y-40, "red", 150);
+            player.x = target.x + (target.dir * 60); player.dir = -target.dir; 
+            player.hp = Math.min(player.maxHp, player.hp + 20); 
+        }
+    }
+
+    if (e.code === 'KeyW' || e.code === 'KeyZ' || e.code === 'ArrowUp' || e.code === 'Space') {
+        if (player.isGrappling) {
+            player.isGrappling = false; player.vy = -12; player.vx = player.dir * 10; player.jumps = 1;
+        } else if (player.onGround) {
+            player.vy = -16; player.jumps = 1; part(player.x, player.y, "#fff", 10);
+        } else {
+            if (player.onWall) {
+                player.vy = -14; player.vx = player.wallDir * 15; player.jumps = 1;
+                part(player.x - player.wallDir*20, player.y-40, "#ffa500", 15);
+            } else if (player.jumps < 2) {
+                player.vy = -14; player.jumps = 2; part(player.x, player.y-20, "#ffa500", 15);
+            }
+        }
+    }
+
+    if (e.code === 'ShiftLeft' && player.mode === 1 && player.mp >= 20) { 
+        player.vx = player.dir * 30; player.mp -= 20; player.dash = 15; player.vy = 0;
+        part(player.x, player.y-40, "#ff1e1e", 20);
+    }
+    
+    if (e.code === 'KeyE' && player.mp >= 100) { 
+        player.hp = Math.min(player.maxHp, player.hp + 50); player.mp = 0; part(player.x, player.y-40, "#0f0", 40); 
+    }
+    if (e.code === 'KeyR' && player.mp >= 100) {
+        player.mp = 0; screenShake = 30;
+        enemies.forEach(en => { if(Math.abs(en.x - player.x) < 600 && Math.abs(en.y - player.y) < 400) { en.takeDamage(400, Math.sign(en.x - player.x)); } });
+        part(player.x, player.y-40, "#f0f", 60);
+    }
+};
+window.onkeyup = e => keys[e.code] = false;
+
+window.onmousedown = e => {
+    if (player.dead) return;
+    if (player.mode === 1) {
+        if (e.button === 0) { 
+            if (player.sp >= 25) { 
+                player.sp -= 25; player.state = 'slashing'; player.lastAttackTime = Date.now(); 
+                player.vx = player.dir * 22; player.vy = 0; part(player.x, player.y - 20, "#fff", 10);
+                enemies.forEach(en => { if(Math.abs(en.x - player.x) < 130 && Math.abs(en.y - player.y) < 100) en.takeDamage(95, player.dir); });
+                setTimeout(() => player.state = 'idle', 150);
+            } else { part(player.x, player.y - 40, "gray", 5); }
+        } else if (e.button === 2) { 
+            player.parry = 20; setTimeout(() => player.parry = 0, 300);
+        }
+    } else if (player.mode === 2) {
+        if (e.button === 0 && player.mp >= 10 && !player.isGrappling) { 
+            projectiles.push({x: player.x, y: player.y-50, vx: 25*player.dir}); player.mp -= 10; screenShake = 6;
+        } else if (e.button === 2) { 
+            let closest = null; let minDist = 700; 
+            grapplePoints.forEach(p => {
+                let d = Math.hypot(p.x - player.x, p.y - player.y);
+                if (d < minDist && p.y < player.y) { minDist = d; closest = p; }
+            });
+            enemies.forEach(en => {
+                let d = Math.hypot(en.x - player.x, (en.y - 40) - player.y);
+                if (d < minDist) { minDist = d; closest = { x: en.x, y: en.y - 40, isEnemy: true, enemyRef: en }; }
+            });
+            if (closest) {
+                player.isGrappling = true; player.gTarget = closest;
+                player.jumps = 1; 
+                part(player.x, player.y-40, "#0f0", 20);
+                
+                // Désactiver le bouclier si c'est un ennemi lourd
+                if (closest.isEnemy && closest.enemyRef.type === "heavy") {
+                    closest.enemyRef.shieldTimer = 60; // Environ 1 seconde
+                }
+            }
+        }
+    }
+};
+
+function part(x, y, c, n) { 
+    for(let i = 0; i < n; i++) particles.push({x, y, vx:(Math.random()-0.5)*15, vy:(Math.random()-0.5)*15, l:20, c}); 
+}
+
+function physicsUpdate() {
+    if (player.isGrappling && player.gTarget) {
+        let targetX = player.gTarget.isEnemy ? player.gTarget.enemyRef.x : player.gTarget.x;
+        let targetY = player.gTarget.isEnemy ? player.gTarget.enemyRef.y - 40 : player.gTarget.y;
+        let dx = targetX - player.x; let dy = targetY - player.y; let dist = Math.hypot(dx, dy);
+        
+        if (dist < 50) { 
+            player.isGrappling = false; player.vy = -12; player.vx = player.dir * 10; player.jumps = 1; 
+            if (player.gTarget.isEnemy) {
+                let en = player.gTarget.enemyRef; en.takeDamage(50, player.dir); screenShake = 10; player.jumps = 1; 
+            }
+        } else {
+            player.vx = (dx / dist) * 25; player.vy = (dy / dist) * 25; player.onGround = false; player.onWall = false;
+            if (player.vx > 0) player.dir = 1; else if (player.vx < 0) player.dir = -1;
+        }
+    } else {
+        if (keys['KeyA'] || keys['KeyQ'] || keys['ArrowLeft']) { player.vx -= 1.5; player.dir = -1; }
+        else if (keys['KeyD'] || keys['ArrowRight']) { player.vx += 1.5; player.dir = 1; }
+        
+        if (player.onGround) player.vx *= 0.80; else player.vx *= 0.90;
+        if (Math.abs(player.vx) > 8 && player.dash <= 0 && player.state !== 'slashing') player.vx = Math.sign(player.vx) * 8;
+    }
+
+    player.x += player.vx; player.onWall = false;
+    let pRect = getRect(player);
+    for (let plat of platforms) {
+        let platRect = getRect(plat, true);
+        if (rectIntersect(pRect, platRect)) {
+            if (player.vx > 0) { player.x = platRect.l - player.w/2; player.onWall = true; player.wallDir = -1; } 
+            else if (player.vx < 0) { player.x = platRect.r + player.w/2; player.onWall = true; player.wallDir = 1; }
+            player.vx = 0; pRect = getRect(player);
+        }
+    }
+
+    for (let en of enemies) {
+        let eRect = getRect(en);
+        if (rectIntersect(pRect, eRect)) {
+            if (player.vx > 0) { player.x = eRect.l - player.w/2; } else if (player.vx < 0) { player.x = eRect.r + player.w/2; }
+            player.vx = 0; pRect = getRect(player);
+        }
+    }
+
+    if (player.dash <= 0 && !player.isGrappling && player.state !== 'slashing') player.vy += 0.8 * timeScale; 
+    if (player.onWall && player.vy > 0 && !player.onGround) {
+        player.vy = 2; part(player.x - player.wallDir*20, player.y - Math.random()*80, "#aaa", 1);
+    }
+
+    player.y += player.vy; player.onGround = false;
+    pRect = getRect(player);
+    for (let plat of platforms) {
+        let platRect = getRect(plat, true);
+        if (rectIntersect(pRect, platRect)) {
+            if (player.vy > 0) { player.y = platRect.t; player.onGround = true; player.jumps = 0; player.isGrappling = false; } 
+            else if (player.vy < 0) { player.y = platRect.b + player.h; player.isGrappling = false; }
+            player.vy = 0; pRect = getRect(player);
+        }
+    }
+    
+    for (let trap of traps) {
+        let tRect = getRect(trap, true);
+        if (rectIntersect(pRect, tRect) && player.dash <= 0) {
+            player.hp -= 20 * player.diff; player.vy = -15; player.isGrappling = false;
+            screenShake = 15; part(player.x, player.y, "red", 20);
+        }
+    }
+    
+    if (player.y > 4000) player.hp = 0;
+}
+
+function update() {
+    if (player.hp <= 0 && !player.dead) {
+        player.dead = true;
+        if (player.score > bestScore) localStorage.setItem("zenith_high", Math.floor(player.score));
+        document.getElementById("game-over").style.display = "flex"; return;
+    }
+    if (player.dead) return;
+    
+    timeScale = (player.mode === 2 && !player.onGround && !player.isGrappling && player.vy > 0) ? 0.3 : 1.0;
+    document.getElementById("speed-lines").style.opacity = (player.dash > 0 || player.isGrappling) ? 1 : 0;
+
+    physicsUpdate();
+    
+    if (player.parry > 0) player.parry--;
+    if (player.dash > 0) player.dash--; 
+
+    platforms.forEach(p => {
+        if (p.moving) p.y = p.startY + Math.sin(Date.now() / 1000 * p.speed) * 200;
+    });
+
+    if (arena.active) {
+        if (!arena.triggered && Math.abs(player.x - arena.x) < 300) {
+            arena.triggered = true; arena.phase = 1;
+            let warn = document.getElementById("arena-warning"); warn.style.opacity = 1; setTimeout(() => warn.style.opacity = 0, 3000);
+            for(let i = 0; i < 10; i++) enemies.push(new Oni(arena.x - 600 + Math.random() * 1200, arena.y - 800 - Math.random() * 600, 1800, false, true, "melee"));
+        }
+        if (arena.triggered && arena.phase === 1 && enemies.filter(e => e.isArena).length === 0) {
+            arena.phase = 2; enemies.push(new Oni(arena.x, arena.y - 400, 1800, true)); screenShake = 30; part(arena.x, arena.y, "red", 100);
+        }
+        if (arena.phase === 2 && !enemies.some(e => e.boss)) {
+            arena.active = false; portal.locked = false; part(portal.x+30, portal.y+50, "gold", 50);
+        }
+    }
+
+    let pRect = getRect(player);
+    if (rectIntersect(pRect, {l: portal.x, r: portal.x+portal.w, t: portal.y, b: portal.y+portal.h}) && !portal.locked) {
+        player.level++; player.diff += 0.2; player.hp = Math.min(player.hp + 20, player.maxHp);
+        part(portal.x+30, portal.y+50, "gold", 100); generateLevel();
+    }
+
+    enemies.forEach((en, i) => {
+        en.update();
+        if (en.hp <= 0) {
+            if (player.isGrappling && player.gTarget && player.gTarget.enemyRef === en) { player.isGrappling = false; player.vy = -10; }
+            player.kills++; player.souls += en.boss ? 20 : 3; player.score += en.boss ? 1500 : 100;
+            
+            player.diff = 1 + (player.level * 0.2) + Math.floor(player.score / 1000) * 0.1;
+
+            part(en.x, en.y-40, en.color, 30); enemies.splice(i, 1);
+        }
+    });
+
+    projectiles.forEach((p, i) => {
+        p.x += p.vx * timeScale;
+        let hit = false;
+        enemies.forEach(en => { 
+            let eRect = getRect(en);
+            if(p.x > eRect.l && p.x < eRect.r && p.y > eRect.t && p.y < eRect.b && !hit) { 
+                en.takeDamage(60, Math.sign(p.vx)); hit = true; part(p.x, p.y, "gold", 5);
+            } 
+        });
+        if (hit) projectiles.splice(i, 1);
+        else if (Math.abs(p.x - player.x) > 2000) projectiles.splice(i, 1);
+    });
+
+    enemyProjectiles.forEach((p, i) => {
+        p.x += p.vx * timeScale;
+        let pRect = getRect(player);
+        if (p.x > pRect.l && p.x < pRect.r && p.y > pRect.t && p.y < pRect.b) {
+            if (player.parry > 0 && player.mode === 1) {
+                part(p.x, p.y, "gold", 20); screenShake = 5;
+            } else if (player.dash <= 0) {
+                player.hp -= 15 * player.diff; part(player.x, player.y - 40, "red", 15);
+                screenShake = 10; player.vx = Math.sign(p.vx) * 10;
+            }
+            enemyProjectiles.splice(i, 1);
+        } else if (Math.abs(p.x - player.x) > 2000) {
+            enemyProjectiles.splice(i, 1);
+        }
+    });
+
+    // Mise à jour de l'UI
+    player.mp = Math.min(100, player.mp + player.manaRegen * timeScale);
+    player.sp = Math.min(100, player.sp + player.spRegen * timeScale);
+    document.getElementById("hp").style.width = (player.hp / player.maxHp * 100) + "%";
+    document.getElementById("mp").style.width = player.mp + "%";
+    document.getElementById("sp").style.width = player.sp + "%";
+    document.getElementById("scr").innerText = Math.floor(player.score);
+    document.getElementById("souls").innerText = player.souls;
+    document.getElementById("lvl-num").innerText = player.level + 1;
+    document.getElementById("lvl-name").innerText = BIOMES[player.level % 3].name;
+
+    // Mise à jour de la Caméra
+    camera.x += (player.x - canvas.width/2 - camera.x) * 0.1;
+    camera.y += (player.y - canvas.height/2 - 100 - camera.y) * 0.1;
+}
+
+function draw() {
+    let biome = BIOMES[player.level % 3];
+    ctx.fillStyle = biome.sky; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    
+    ctx.save();
+    
+    if (screenShake > 0) {
+        ctx.translate((Math.random()-0.5)*screenShake, (Math.random()-0.5)*screenShake);
+        screenShake *= 0.9;
+        if (screenShake < 0.5) screenShake = 0;
+    }
+    
+    ctx.translate(-camera.x, -camera.y);
+    
+    // Portail
+    ctx.fillStyle = portal.locked ? "#333" : "gold";
+    ctx.fillRect(portal.x, portal.y, portal.w, portal.h);
+    
+    // Plateformes
+    platforms.forEach(p => {
+        ctx.fillStyle = biome.ground;
+        ctx.fillRect(p.x, p.y, p.w, p.h);
+        ctx.fillStyle = "#000";
+        ctx.fillRect(p.x, p.y, p.w, 15);
+    });
+    
+    // Pièges
+    ctx.fillStyle = "red";
+    traps.forEach(t => ctx.fillRect(t.x, t.y, t.w, t.h));
+    
+    // Points de grappin
+    ctx.fillStyle = "#0f0";
+    grapplePoints.forEach(p => {
+        ctx.beginPath(); ctx.arc(p.x, p.y, 8, 0, Math.PI*2); ctx.fill();
+    });
+    
+    // Ennemis
+    enemies.forEach(en => en.draw());
+    
+    // Projectiles
+    ctx.fillStyle = "#0ff";
+    projectiles.forEach(p => { ctx.fillRect(p.x - 10, p.y - 3, 20, 6); });
+    ctx.fillStyle = "red";
+    enemyProjectiles.forEach(p => { ctx.beginPath(); ctx.arc(p.x, p.y, 6, 0, Math.PI*2); ctx.fill(); });
+    
+    // Particules
+    particles.forEach((p, i) => {
+        ctx.fillStyle = p.c;
+        ctx.fillRect(p.x, p.y, 4, 4);
+        p.x += p.vx; p.y += p.vy; p.l--;
+        if (p.l <= 0) particles.splice(i, 1);
+    });
+    
+    drawPlayer();
+    
+    ctx.restore();
+}
+
+function loop() {
+    update();
+    draw();
+    requestAnimationFrame(loop);
+}
+
+generateLevel();
+loop();
+</script>
+</body>
+</html>
